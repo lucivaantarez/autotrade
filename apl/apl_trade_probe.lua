@@ -1,6 +1,6 @@
 --[[
     APL Trade Probe - Anime Pixel Legends (place 127888232241302)
-    Version 0.1.0
+    Version 0.1.1
 
     READ-ONLY diagnostic. It never clicks a button, never fires a remote and
     never changes trade behavior. It records the evidence the AutoTrade build
@@ -16,7 +16,7 @@
 ]]
 
 local CONFIG = {
-    VERSION = "0.1.0",
+    VERSION = "0.1.1",
     CAPTURE_UI = true,
     CAPTURE_CLICKS = true,
     CAPTURE_REMOTES = true,
@@ -30,6 +30,12 @@ local CONFIG = {
     HUD_NAME = "HUD",
     ROOT_NAMES = { TradeRequest = true, Trade = true, TradeDone = true },
 }
+
+-- Loader opt-out: set getgenv().APL_PROBE_NO_REMOTE_HOOK = true before running
+-- if the game reacts badly to the __namecall hook. UI/click capture still works.
+if getgenv and getgenv().APL_PROBE_NO_REMOTE_HOOK then
+    CONFIG.CAPTURE_REMOTES = false
+end
 
 -- Runtime helpers -----------------------------------------------------------
 
@@ -199,6 +205,8 @@ end
 
 local events, head, tail, dropped = {}, 1, 0, 0
 local dirty = false
+local save
+local tradeDoneSaveScheduled = false
 
 local function eventCount()
     return tail - head + 1
@@ -214,6 +222,17 @@ local function push(event)
     tail = tail + 1
     events[tail] = event
     dirty = true
+
+    -- Persist shortly after a completion even if the overlay is unreachable.
+    if event.k == "ui" and event.a == "added" and type(event.p) == "string"
+        and event.p:sub(-9) == "TradeDone" and not tradeDoneSaveScheduled then
+        tradeDoneSaveScheduled = true
+        run(function()
+            sleep(1)
+            if save then save(false) end
+            tradeDoneSaveScheduled = false
+        end)
+    end
 end
 
 -- Watch state ---------------------------------------------------------------
@@ -585,7 +604,6 @@ local function refreshOverlay()
 end
 
 local fileName = "apl_trade_probe_" .. os.date("%Y%m%d_%H%M%S") .. ".jsonl"
-local save
 
 save = function(manual)
     if not writefile then
@@ -668,7 +686,19 @@ local function clearEvents()
     setStatus("buffer cleared")
 end
 
+if getgenv then
+    getgenv().APLProbe = {
+        save = function() return save(true) end,
+        copy = copySummary,
+        clear = clearEvents,
+        count = function() return eventCount() end,
+        file = fileName,
+        status = function() return statusText end,
+    }
+end
+
 local overlayGui
+local miniButton
 
 local function buildOverlay(guiParent)
     if overlayGui then return end
@@ -681,10 +711,28 @@ local function buildOverlay(guiParent)
         overlayGui.DisplayOrder = 999999
         overlayGui.Parent = guiParent
 
+        miniButton = Instance.new("TextButton")
+        miniButton.Name = "Mini"
+        miniButton.Size = UDim2.new(0, 48, 0, 48)
+        miniButton.Position = UDim2.new(0, 96, 0, 8)
+        miniButton.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+        miniButton.BackgroundTransparency = 0.05
+        miniButton.BorderSizePixel = 0
+        miniButton.Font = Enum.Font.Code
+        miniButton.TextSize = 14
+        miniButton.TextColor3 = Color3.fromRGB(120, 210, 255)
+        miniButton.Text = "APL"
+        miniButton.Visible = false
+        miniButton.Parent = overlayGui
+
+        local miniCorner = Instance.new("UICorner")
+        miniCorner.CornerRadius = UDim.new(0, 8)
+        miniCorner.Parent = miniButton
+
         local frame = Instance.new("Frame")
         frame.Name = "Panel"
-        frame.Size = UDim2.new(0, 304, 0, 128)
-        frame.Position = UDim2.new(0, 12, 1, -146)
+        frame.Size = UDim2.new(0, 360, 0, 146)
+        frame.Position = UDim2.new(0, 96, 0.30, 0)
         frame.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
         frame.BackgroundTransparency = 0.05
         frame.BorderSizePixel = 0
@@ -703,7 +751,7 @@ local function buildOverlay(guiParent)
 
         local title = Instance.new("TextLabel")
         title.Name = "Title"
-        title.Size = UDim2.new(1, -16, 0, 22)
+        title.Size = UDim2.new(1, -44, 0, 22)
         title.Position = UDim2.new(0, 8, 0, 4)
         title.BackgroundTransparency = 1
         title.Font = Enum.Font.Code
@@ -713,6 +761,31 @@ local function buildOverlay(guiParent)
         title.Text = "APL TRADE PROBE v" .. CONFIG.VERSION .. "  [drag]"
         title.Active = true
         title.Parent = frame
+
+        local hideButton = Instance.new("TextButton")
+        hideButton.Name = "Hide"
+        hideButton.Size = UDim2.new(0, 22, 0, 22)
+        hideButton.Position = UDim2.new(1, -26, 0, 2)
+        hideButton.BackgroundColor3 = Color3.fromRGB(60, 30, 30)
+        hideButton.BorderSizePixel = 0
+        hideButton.Font = Enum.Font.Code
+        hideButton.TextSize = 12
+        hideButton.TextColor3 = Color3.fromRGB(255, 200, 200)
+        hideButton.Text = "X"
+        hideButton.Parent = frame
+
+        local hideCorner = Instance.new("UICorner")
+        hideCorner.CornerRadius = UDim.new(0, 6)
+        hideCorner.Parent = hideButton
+
+        hideButton.MouseButton1Click:Connect(function()
+            frame.Visible = false
+            miniButton.Visible = true
+        end)
+        miniButton.MouseButton1Click:Connect(function()
+            frame.Visible = true
+            miniButton.Visible = false
+        end)
 
         statusLabel = Instance.new("TextLabel")
         statusLabel.Name = "Status"
@@ -747,17 +820,17 @@ local function buildOverlay(guiParent)
         hint.TextSize = 10
         hint.TextColor3 = Color3.fromRGB(150, 150, 160)
         hint.TextXAlignment = Enum.TextXAlignment.Left
-        hint.Text = "read-only: no clicks, no remote firing"
+        hint.Text = "read-only | X hides | APL button restores"
         hint.Parent = frame
 
         local function makeButton(text, x, width)
             local button = Instance.new("TextButton")
-            button.Size = UDim2.new(0, width, 0, 26)
-            button.Position = UDim2.new(0, x, 1, -32)
+            button.Size = UDim2.new(0, width, 0, 30)
+            button.Position = UDim2.new(0, x, 1, -38)
             button.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
             button.BorderSizePixel = 0
             button.Font = Enum.Font.Code
-            button.TextSize = 12
+            button.TextSize = 13
             button.TextColor3 = Color3.fromRGB(235, 235, 240)
             button.Text = text
             button.AutoButtonColor = true
@@ -769,13 +842,13 @@ local function buildOverlay(guiParent)
             return button
         end
 
-        local saveButton = makeButton("SAVE", 8, 86)
+        local saveButton = makeButton("SAVE", 8, 110)
         saveButton.MouseButton1Click:Connect(function() save(true) end)
 
-        local copyButton = makeButton("COPY", 100, 86)
+        local copyButton = makeButton("COPY", 122, 110)
         copyButton.MouseButton1Click:Connect(copySummary)
 
-        local clearButton = makeButton("CLEAR", 192, 86)
+        local clearButton = makeButton("CLEAR", 236, 110)
         clearButton.MouseButton1Click:Connect(clearEvents)
 
         local dragging, dragStart, startPosition
@@ -810,6 +883,7 @@ local function buildOverlay(guiParent)
 
     if not ok then
         overlayGui = nil
+        miniButton = nil
         statusLabel = nil
         statsLabel = nil
         print("[APL probe] overlay failed: " .. tostring(err))
@@ -824,6 +898,8 @@ print("[APL probe] caps: getconnections=" .. tostring(getconnections ~= nil)
     .. " hookmetamethod=" .. tostring(hookmetamethod ~= nil)
     .. " writefile=" .. tostring(writefile ~= nil)
     .. " setclipboard=" .. tostring(setclipboard ~= nil))
+print("[APL probe] console: getgenv().APLProbe.save() | file: " .. fileName)
+print("[APL probe] remote capture requested: " .. tostring(CONFIG.CAPTURE_REMOTES))
 installRemoteHook()
 print("[APL probe] remote hook: " .. tostring(remoteHookInstalled))
 

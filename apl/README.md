@@ -83,6 +83,26 @@ The final script will reuse the existing game-agnostic contract:
 Status values: `completed` (hop), `disconnected` / `error` (rejoin the same
 server), `active` (heartbeat). The in-game script never hops.
 
+## Overlay controls
+
+- Drag the title bar to move the panel; `X` hides it and the small `APL`
+  button restores it.
+- `SAVE` writes the JSONL. Autosave runs every 20s and ~1s after `TradeDone`,
+  so a completion survives even if the overlay is unreachable.
+- Console fallback: `getgenv().APLProbe.save()`, `getgenv().APLProbe.file`.
+
+## Safe mode
+
+If the game misbehaves after loading, suspect the `__namecall` hook. Load with
+remote capture disabled and test again:
+
+```lua
+getgenv().APL_PROBE_NO_REMOTE_HOOK = true
+loadstring(game:HttpGet("https://raw.githubusercontent.com/lucivaantarez/autotrade/apl-probe/apl/apl_trade_probe.lua"))()
+```
+
+UI and click capture still work; remote names/args will be missing.
+
 ## Next gates
 
 1. Run the probe during one manual trade and save the JSONL.
