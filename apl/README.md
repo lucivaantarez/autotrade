@@ -10,9 +10,9 @@ here imports or modifies `adm_autotrade.lua`.
 
 ## Status
 
-Evidence gathering. There is no AutoTrade script yet. The current artifact is
-`apl_trade_probe.lua`, a read-only diagnostic. It does not click, fire remotes,
-or change trade behavior.
+`apl_autotrade.lua` v0.1.0 is written from the captured evidence. It has not
+been tested in-game yet; the first supervised trade is the next gate.
+`apl_trade_probe.lua` remains the read-only diagnostic.
 
 ## Evidence
 
@@ -76,6 +76,88 @@ Rules derived from the evidence:
   `Activated`, `MouseButton1Click`, `MouseButton1Down`, `InputBegan`
   connection counts and the outgoing remotes.
 
+## Probe run 1 (live remote capture)
+
+One full manual trade captured with the remote hook:
+
+- Every trade button has **2 game connections on `Activated`**, 0 on
+  `MouseButton1Click`, 1 on `MouseButton1Down`. `firesignal(button.Activated)`
+  is the faithful click.
+- Accept: `ReplicatedStorage.Remotes.Trade:InvokeServer("yes", requesterUserId)`
+  (`RemoteFunction`).
+- Ready: `ReplicatedStorage.Remotes.Trade:InvokeServer("ready", true)`.
+- NICE: no remote call. It is a client-side dismissal of `TradeDone`.
+- The first Ready click can be ignored (the label stays `READY`); the second
+  click, after the partner's offer change, set it to `NOT READY`. Retry while
+  the label is `READY`.
+- `TradeDone` stays open until NICE; it is not a 1-second auto-close.
+
+The same run completed: Accept click at t=10.124, `Trade.Visible` at t=10.223,
+local Ready at t=23.185, countdown to t=25.49, `TradeDone` at t=28.278,
+NICE click at t=31.12.
+
+## AutoTrade v0.1.0
+
+`apl_autotrade.lua` implements:
+
+`WAIT_REQUEST -> ACCEPT -> READY -> NICE -> WAIT_REQUEST`
+
+- Accepts only when `TradeRequest.Visible` and `AcceptTrade.Visible`.
+- Waits for `Trade.Visible == true` before Ready (6s timeout).
+- Clicks Ready only while `Ready.Label.Text == "READY"`. It resets the retry
+  budget when the status says `CHANGED THEIR OFFER`, and ignores `NOT READY`
+  and `BOTH READY`.
+- Reacts to `TradeDone` creation, clicks `panel.Button` (NICE), and counts the
+  trade when the panel disappears.
+- Writes `<username>_winteraddons.json` every 5s: `completed` after 12s idle,
+  `error` on accept/trade/NICE timeout, `active` otherwise.
+- Does not add items and does not hop servers.
+
+Limitations:
+
+- `items` is `[]`: the result card exposes tier/percentage, not item names.
+  Do not invent names.
+- First run must be supervised; server-side trade validation still applies.
+- Clicks use `firesignal` first, `getconnections` second, and a direct
+  `Trade:InvokeServer` fallback for Accept/Ready. NICE has no remote, so its
+  last resort is destroying the result panel.
+
+## Verification
+
+```bash
+npx --yes luaparse apl/apl_autotrade.lua
+npx --yes luaparse apl/apl_trade_probe.lua
+node apl/tests/test_source.mjs
+```
+
+These are structural checks. The real gate is one supervised in-game trade.
+
+## Supervised first test
+
+Run one trade with the hop agent disabled and an automatic stop after the
+first completion:
+
+```lua
+getgenv().APL_WINTERHUB_DISABLED = true
+getgenv().APL_MAX_TRADES = 1
+loadstring(game:HttpGet("https://raw.githubusercontent.com/lucivaantarez/autotrade/apl-autotrade/apl/apl_autotrade.lua"))()
+```
+
+Check progress from the executor console:
+
+```lua
+print(getgenv().APLAutoTrade.state(), getgenv().APLAutoTrade.count())
+```
+
+Stop without rejoining:
+
+```lua
+getgenv().APLAutoTrade.stop()
+```
+
+After the single trade passes, remove `APL_MAX_TRADES` and
+`APL_WINTERHUB_DISABLED` to let WinterHub see the status file.
+
 ## WinterHub contract
 
 The final script will reuse the existing game-agnostic contract:
@@ -105,11 +187,13 @@ UI and click capture still work; remote names/args will be missing.
 
 ## Next gates
 
-1. Run the probe during one manual trade and save the JSONL.
-2. Confirm whether clicking Ready fires a remote, and which one.
-3. Confirm Ready semantics (`READY` label vs `NOT READY` + BOTH READY).
-4. Build the state machine on the captured remote names/args, then test it
-   supervised before enabling repeat cycles.
+1. Run the probe during one manual trade and save the JSONL. (Done: probe run 1.)
+2. Confirm whether clicking Ready fires a remote, and which one. (Done.)
+3. Confirm Ready semantics (`READY` label vs `NOT READY` + BOTH READY). (Done.)
+4. Supervise one autotrade cycle with `WINTERHUB.enabled = false`, then check
+   `count` and the log.
+5. Enable WinterHub and verify `<username>_winteraddons.json` on one idle hop.
+6. Only then enable repeat cycles unattended.
 
 ## Re-running the probe
 
