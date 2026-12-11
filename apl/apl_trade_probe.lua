@@ -1,6 +1,6 @@
 --[[
     APL Trade Probe - Anime Pixel Legends (place 127888232241302)
-    Version 0.1.1
+    Version 0.1.2
 
     READ-ONLY diagnostic. It never clicks a button, never fires a remote and
     never changes trade behavior. It records the evidence the AutoTrade build
@@ -16,7 +16,7 @@
 ]]
 
 local CONFIG = {
-    VERSION = "0.1.1",
+    VERSION = "0.1.2",
     CAPTURE_UI = true,
     CAPTURE_CLICKS = true,
     CAPTURE_REMOTES = true,
@@ -269,9 +269,24 @@ end
 
 -- Remote capture ------------------------------------------------------------
 
-local function logRemote(method, target, ...)
+local remoteQueue = {}
+
+-- Called from inside the __namecall hook. Keep it to table operations only:
+-- GetFullName/IsA and argument serialization happen in the worker below, so
+-- the game's own namecalls are never nested inside our hook.
+local function enqueueRemote(method, target, ...)
+    remoteQueue[#remoteQueue + 1] = {
+        method = method,
+        target = target,
+        args = table.pack(...),
+        argc = select("#", ...),
+    }
+end
+
+local function processRemote(item)
     if not CONFIG.CAPTURE_REMOTES then return end
 
+    local target = item.target
     local name, path, class = "?", "?", "?"
     pcall(function() name = target.Name end)
     pcall(function() path = target:GetFullName() end)
@@ -281,19 +296,19 @@ local function logRemote(method, target, ...)
         return
     end
 
-    local argc = select("#", ...)
     local args = { __array = true }
-    for index = 1, math.min(argc, 12) do
-        args[index] = describe((select(index, ...)), 1)
+    for index = 1, math.min(item.argc, 12) do
+        local described = describe(item.args[index], 1)
+        args[index] = described == nil and "<nil>" or described
     end
 
     push({
         k = "remote",
-        m = method,
+        m = item.method,
         tg = name,
         tp = path,
         tc = class,
-        argc = argc,
+        argc = item.argc,
         args = args,
     })
     markTradeWindow()
@@ -309,7 +324,7 @@ local function installRemoteHook()
     local function replacement(self, ...)
         local method = namecallMethod and namecallMethod() or nil
         if method == "FireServer" or method == "InvokeServer" then
-            pcall(logRemote, method, self, ...)
+            pcall(enqueueRemote, method, self, ...)
         end
         return oldNamecall(self, ...)
     end
@@ -902,6 +917,17 @@ print("[APL probe] console: getgenv().APLProbe.save() | file: " .. fileName)
 print("[APL probe] remote capture requested: " .. tostring(CONFIG.CAPTURE_REMOTES))
 installRemoteHook()
 print("[APL probe] remote hook: " .. tostring(remoteHookInstalled))
+
+run(function()
+    while true do
+        local item = table.remove(remoteQueue, 1)
+        if item then
+            pcall(processRemote, item)
+        else
+            sleep(0.05)
+        end
+    end
+end)
 
 run(function()
     while not playerGui do
